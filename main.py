@@ -19,8 +19,11 @@ python main.py all
 from __future__ import annotations
 
 import argparse
+import hashlib
 import logging
 import sys
+import time
+from datetime import date
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -128,6 +131,90 @@ def cmd_all(args: argparse.Namespace) -> None:
     cmd_compare(args)
 
 
+def cmd_strava_auth(args: argparse.Namespace) -> None:
+    """Authorize this user to upload activities to Strava."""
+    from orangejuicer.strava_auth import StravaAuth
+
+    auth = StravaAuth()
+    print("Open this URL and authorize orangejuicer:")
+    print(auth.authorization_url())
+    code = input("Paste the authorization code from the redirect URL: ").strip()
+    if not code:
+        raise ValueError("An authorization code is required.")
+    token = auth.exchange_code(code)
+    print(f"Save this in your private .env file:\nSTRAVA_REFRESH_TOKEN={token}")
+
+
+def cmd_push(args: argparse.Namespace) -> None:
+    """Render or upload OTF workouts to Strava."""
+    from orangejuicer.client import OTFClient
+    from orangejuicer.storage import Storage
+    from orangejuicer.strava import RateLimitError, StravaClient, build_tcx
+    from orangejuicer.strava_auth import StravaAuth
+
+    def show_rotated_token(update):
+        print(
+            "Strava rotated your refresh token. Update your private .env now:\n"
+            f"STRAVA_REFRESH_TOKEN={update.refresh_token}",
+            flush=True,
+        )
+
+    storage = Storage(args.output_dir)
+    otf = OTFClient(storage=storage)
+    strava = None if args.dry_run else StravaClient(
+        auth=StravaAuth(on_token_update=show_rotated_token), activity_type=args.activity_type
+    )
+    workouts = otf.get_workouts(limit=args.limit, start_date=args.since)
+    attempted = False
+    failures = False
+
+    for workout in workouts:
+        workout_id = workout.workout_id
+        if not workout_id:
+            print("  failed: workout has no ID")
+            failures = True
+            continue
+        if not args.dry_run and not args.force and storage.is_pushed(workout_id):
+            print(f"  {workout_id}: skipped-duplicate")
+            continue
+        try:
+            try:
+                telemetry = otf.get_telemetry(workout_id)
+            except Exception as exc:
+                logger.warning("Telemetry unavailable for workout %s: %s", workout_id, exc)
+                telemetry = []
+            if args.dry_run:
+                output_dir = Path(args.output_dir)
+                output_dir.mkdir(parents=True, exist_ok=True)
+                name = hashlib.sha256(workout_id.encode()).hexdigest()
+                path = output_dir / f"otf-{name}.tcx"
+                path.write_bytes(build_tcx(workout, telemetry, activity_type=args.activity_type))
+                print(f"  {workout_id}: rendered {path}")
+                continue
+            if attempted:
+                time.sleep(1)
+            attempted = True
+            result = strava.upload_workout(workout, telemetry)
+            storage.mark_pushed(workout_id, result.activity_id)
+            status = "skipped-duplicate" if result.duplicate else "uploaded"
+            print(f"  {workout_id}: {status} ({result.activity_id})")
+        except RateLimitError:
+            print(f"  {workout_id}: failed (Strava rate limit reached)", file=sys.stderr)
+            raise
+        except Exception as exc:
+            print(f"  {workout_id}: failed ({exc})", file=sys.stderr)
+            failures = True
+    if failures:
+        raise RuntimeError("One or more workouts failed.")
+
+
+def _date_argument(value: str) -> date:
+    try:
+        return date.fromisoformat(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("expected YYYY-MM-DD") from exc
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="orangejuicer",
@@ -159,6 +246,18 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser("visualize", help="Generate workout visualisation charts")
     subparsers.add_parser("compare", help="Compare personal data against Reddit community data")
     subparsers.add_parser("all", help="Run stats + visualize + compare")
+    subparsers.add_parser("strava-auth", help="Authorize access to your Strava account")
+    push = subparsers.add_parser("push", help="Upload workouts to Strava")
+    push.add_argument(
+        "--limit", type=int, default=argparse.SUPPRESS, metavar="N",
+        help="Maximum number of OTF workouts to retrieve",
+    )
+    push.add_argument("--since", type=_date_argument, metavar="YYYY-MM-DD")
+    push.add_argument(
+        "--activity-type", choices=("Workout", "Run", "Elliptical"), default="Workout"
+    )
+    push.add_argument("--dry-run", action="store_true", help="Save TCX files without uploading")
+    push.add_argument("--force", action="store_true", help="Ignore the local upload ledger")
 
     return parser
 
@@ -172,6 +271,8 @@ def main() -> None:
         "visualize": cmd_visualize,
         "compare": cmd_compare,
         "all": cmd_all,
+        "strava-auth": cmd_strava_auth,
+        "push": cmd_push,
     }
 
     handler = commands.get(args.command)

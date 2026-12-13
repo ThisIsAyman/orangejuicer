@@ -14,6 +14,7 @@ benchmark it against the community on [r/orangetheory](https://www.reddit.com/r/
 | 📥 **Data download** | Fetch your full workout history: splat points, calories, heart-rate zones, step count, coach, studio, and more. |
 | 📊 **Visualisations** | Static PNG charts (splat points over time, calories, HR zone distribution, workout frequency) **plus** an interactive HTML dashboard. |
 | 🔴 **Reddit comparison** | Scrape `r/orangetheory` with [`praw`](https://praw.readthedocs.io/) to build community benchmarks; see where you rank. |
+| 🟠 **Strava upload** | Upload workouts with heart-rate telemetry as TCX files. |
 
 ---
 
@@ -66,11 +67,39 @@ All charts are saved to the `output/` directory (configurable with `--output-dir
 
 ---
 
+## Push to Strava
+
+1. Create your own application at [strava.com/settings/api](https://www.strava.com/settings/api).
+   Set its authorization callback domain to `localhost`.
+2. Put its client ID and client secret in `.env` as `STRAVA_CLIENT_ID` and
+   `STRAVA_CLIENT_SECRET`.
+3. Run `python main.py strava-auth`, open the printed URL, and authorize access.
+   The localhost redirect need not load: copy the `code` parameter from its URL
+   and paste it into the prompt. Add the printed `STRAVA_REFRESH_TOKEN` to your
+   own `.env`. Never share or commit these credentials.
+4. Run `python main.py push --limit 10 --since 2024-01-01`. Use
+   `--activity-type Workout`, `Run`, or `Elliptical` to select the Strava type;
+   `--dry-run` saves TCX files without uploading, and `--force` ignores the
+   local upload ledger. Place `--output-dir` before `push` to change where
+   files and the ledger are saved.
+
+Uploads are attributed to OrangeTheory Fitness. TCX files contain available
+heart-rate samples, but no GPS map or treadmill distance. Workouts without a
+timezone-aware start time or timestamped telemetry cannot be uploaded safely. The local ledger
+prevents repeat uploads, while Strava may also reject duplicates. Keep the
+ledger and cached heart-rate data private, and retain the ledger if you change
+output directories. Use a separate output directory for each OTF/Strava account.
+
+Strava can rotate refresh tokens; if a new token is displayed, update your
+`.env` before the next run. Do not copy tokens into logs or share them.
+
+---
+
 ## CLI reference
 
 ```
 usage: orangejuicer [-h] [--output-dir DIR] [--limit N] [--reddit-limit N]
-                    {stats,visualize,compare,all}
+                    {stats,visualize,compare,all,push,strava-auth}
 
 Fetch, visualise, and compare OrangeTheory Fitness data.
 
@@ -79,6 +108,8 @@ subcommands:
   visualize   Generate workout visualisation charts
   compare     Compare personal data against Reddit community data
   all         Run stats + visualize + compare
+  push        Upload workouts to Strava
+  strava-auth Authorize access to your Strava account
 
 options:
   --output-dir DIR    Directory where charts are saved (default: output/)
