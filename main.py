@@ -389,6 +389,9 @@ def cmd_export(args: argparse.Namespace) -> None:
 
     from orangejuicer.db import get_connection
 
+    if getattr(args, "strava_check", False) and args.format != "tcx":
+        raise ValueError("--strava-check requires --format tcx")
+
     conn = get_connection()
 
     # Fetch all workouts with studio names
@@ -405,6 +408,48 @@ def cmd_export(args: argparse.Namespace) -> None:
 
     if args.format == "tcx":
         from orangejuicer.tcx import build_description, build_tcx
+
+        if getattr(args, "strava_check", False):
+            import os
+
+            from orangejuicer.strava import (
+                StravaCheckError,
+                fetch_activities,
+                find_matches,
+                workout_details,
+            )
+
+            details = [workout_details(dict(row)) for row in rows]
+            try:
+                activities = fetch_activities(
+                    os.environ.get("STRAVA_ACCESS_TOKEN"),
+                    [detail[0] for detail in details if detail],
+                )
+            except StravaCheckError as exc:
+                print(f"\n  Strava check failed ({exc}); no workouts were checked.")
+            else:
+                print("\n  Strava duplicate check (possible matches only):")
+                for row, detail in zip(rows, details):
+                    label = f"{row['workout_date']} / {row['performance_summary_id']}"
+                    if detail is None:
+                        print(f"  {label}: not checked (missing timezone-aware start or duration)")
+                        continue
+                    matches = find_matches(detail, activities)
+                    if not matches:
+                        print(f"  {label}: no possible match found in usable accessible activities")
+                    for activity, start_diff, duration_diff in matches:
+                        name = "".join(
+                            c if c.isprintable() else " " for c in str(activity.get("name", ""))
+                        )
+                        print(
+                            f"  {label}: possible match {name!r} "
+                            f"https://www.strava.com/activities/{int(activity['id'])} "
+                            f"(Strava start {activity['start_date']!r}, "
+                            f"elapsed {int(activity['elapsed_time'])}s; "
+                            f"start difference {start_diff:.0f}s, duration difference "
+                            f"{duration_diff:.0f}s)"
+                        )
+                print("  Review candidates before uploading; all workouts will still be exported.")
 
         out_dir = Path(args.output) if args.output else Path("output/tcx")
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -561,6 +606,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     export_parser.add_argument("--output", "-o", metavar="FILE", help="Write to file instead of stdout")
     export_parser.add_argument("--full", action="store_true", help="Include treadmill, rower, and telemetry data")
+    export_parser.add_argument(
+        "--strava-check",
+        action="store_true",
+        help="For TCX, check accessible Strava activities for possible duplicates (read-only)",
+    )
 
     subparsers.add_parser("all", help="Run stats + visualize + compare")
 

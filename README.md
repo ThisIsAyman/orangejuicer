@@ -239,8 +239,33 @@ use **Export TCX** / **Copy description**.
    coach/studio/class onto the activity, open it and **paste the matching `.txt`
    description** (the dashboard's "Copy description" button does the same).
 
-Re-uploading the same class creates a duplicate in Strava — filenames include the
-date and performance-summary id so you can tell which ones you've already done.
+Re-uploading the same class can create a duplicate in Strava. The CLI can optionally
+check for possible matches before you upload:
+
+```bash
+export STRAVA_ACCESS_TOKEN="your-short-lived-access-token"
+python main.py export --format tcx --strava-check
+```
+
+Authorize a [Strava API application](https://developers.strava.com/docs/getting-started/)
+for your athlete and provide a valid OAuth access token. The `activity:read` scope
+allows access to activities visible to Everyone; use `activity:read_all` to include
+activities with more restrictive visibility. Tokens expire and must be obtained or
+refreshed separately. Treat them as passwords; don't commit or share them.
+
+The check reads your accessible Strava activities, including Garmin activities that
+have synced to Strava; it does not connect to Garmin. A candidate is flagged when
+its start is within 15 minutes of the OTF start and its elapsed duration is within
+10 minutes of OTF active time. The CLI shows the candidate, link, and differences.
+These are only heuristics: different activities can match, and a real duplicate can
+be missed, including when a Strava activity lacks usable start or duration data.
+Workouts without a timezone-aware start or positive duration cannot be checked.
+A failed check is reported, not treated as a clean result.
+
+All TCX files are exported regardless of the result, so you can upload them if
+there is no match or a candidate is incorrect. Review matches manually; orangejuicer
+never uploads, modifies, or deletes Strava activities. The browser dashboard does
+not perform this check.
 
 ---
 
