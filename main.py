@@ -436,7 +436,7 @@ def cmd_export(args: argparse.Namespace) -> None:
                         continue
                     matches = find_matches(detail, activities)
                     if not matches:
-                        print(f"  {label}: no possible match found in accessible activities")
+                        print(f"  {label}: no possible match found in usable accessible activities")
                     for activity, start_diff, duration_diff in matches:
                         name = "".join(
                             c if c.isprintable() else " " for c in str(activity.get("name", ""))
@@ -444,7 +444,9 @@ def cmd_export(args: argparse.Namespace) -> None:
                         print(
                             f"  {label}: possible match {name!r} "
                             f"https://www.strava.com/activities/{int(activity['id'])} "
-                            f"(start difference {start_diff:.0f}s, duration difference "
+                            f"(Strava start {activity['start_date']!r}, "
+                            f"elapsed {int(activity['elapsed_time'])}s; "
+                            f"start difference {start_diff:.0f}s, duration difference "
                             f"{duration_diff:.0f}s)"
                         )
                 print("  Review candidates before uploading; all workouts will still be exported.")
