@@ -1,8 +1,8 @@
 """Fetch workout and performance data from the OrangeTheory Fitness API.
 
-All network calls are delegated to the ``otf-api`` library.  The methods in
-this class normalise the raw API responses into plain Python
-:class:`dict` / :class:`list` structures so the rest of the codebase does not
+All network calls are delegated to the ``otf-api`` library (v0.15.x).  The
+methods in this class normalise the API's Pydantic models into plain
+:class:`WorkoutRecord` dataclasses so the rest of the codebase does not
 depend on ``otf-api`` internals.
 """
 
@@ -59,7 +59,7 @@ class WorkoutRecord:
     end_time: datetime | None = None
 
     @classmethod
-    def from_api(cls, data: Any) -> "WorkoutRecord":
+    def from_api(cls, data: Any) -> WorkoutRecord:
         """Build a :class:`WorkoutRecord` from an ``otf-api`` workout object."""
         raw_dict: dict[str, Any] = {}
         try:
@@ -85,26 +85,36 @@ class WorkoutRecord:
         elif not isinstance(workout_date, date):
             workout_date = start_time.date() if start_time else date.today()
 
-        # Heart-rate zone breakdown (keys: gray, blue, green, orange, red)
+        # Coach from the class, fallback to workout-level
+        coach = _get(otf_class, "coach") or _get(data, "coach", default="")
+
+        # Studio name
+        studio = _get(data, "studio")
+        studio_name = _get(studio, "name", default="")
+
+        # Heart-rate zone breakdown
         zone_time: dict[str, float] = {}
         hr_zones = _get(data, "zone_time_minutes", "heart_rate_zones", "hr_zones")
         if hr_zones and hasattr(hr_zones, "model_dump"):
             hr_zones = hr_zones.model_dump()
         if hr_zones and isinstance(hr_zones, dict):
             zone_time = {k: float(v or 0) for k, v in hr_zones.items()}
-
         heart_rate = _get(data, "heart_rate")
         return cls(
             workout_id=str(_get(data, "performance_summary_id", "workout_id", "id", default="")),
             workout_date=workout_date,
-            coach=str(_get(data, "coach", default="")),
-            studio_name=str(getattr(getattr(data, "studio", None), "name", None) or ""),
+            coach=str(coach),
+            studio_name=str(studio_name),
             calories_burned=int(_get(data, "calories_burned", default=0) or 0),
             splat_points=int(_get(data, "splat_points", default=0) or 0),
             step_count=int(_get(data, "step_count", default=0) or 0),
-            active_time_seconds=int(_get(data, "active_time_seconds", "active_time", default=0) or 0),
+            active_time_seconds=int(
+                _get(data, "active_time_seconds", "active_time", default=0) or 0
+            ),
             avg_heart_rate=_get(data, "avg_heart_rate", default=_get(heart_rate, "avg_hr")),
-            max_heart_rate=_get(data, "max_heart_rate", default=_get(heart_rate, "peak_hr")),
+            max_heart_rate=_get(
+                data, "max_heart_rate", default=_get(heart_rate, "peak_hr", "max_hr")
+            ),
             zone_time_minutes=zone_time,
             raw=raw_dict,
             start_time=start_time,
@@ -156,12 +166,12 @@ class OTFClient:
         limit:
             Maximum number of workouts to retrieve (most recent first).
         start_date / end_date:
-            Optional date range filter.
+            Optional date range filter. Without a start date, lifetime workouts
+            are fetched so an end date can still select older workouts.
         """
         self._ensure_connected()
-        logger.info("Fetching up to %d workouts …", limit)
+        logger.info("Fetching workouts …")
 
-        raw_workouts: list[Any] = []
         try:
             if start_date:
                 raw_workouts = self._otf.workouts.get_workouts(  # type: ignore[union-attr]
@@ -212,31 +222,21 @@ class OTFClient:
                 continue
             points.append({"time": timestamp.isoformat(), "heart_rate": hr})
         if skipped:
-            logger.warning("Skipped %d telemetry points missing valid timestamps or heart rates.", skipped)
+            logger.warning(
+                "Skipped %d telemetry points missing valid timestamps or heart rates.", skipped
+            )
         if points and self._storage is not None:
             self._storage.cache_telemetry(workout_id, points)
         return points
 
     def get_member_stats(self) -> dict[str, Any]:
-        """Return a summary dict with aggregate member statistics."""
+        """Return lifetime in-studio statistics for the member."""
         self._ensure_connected()
         try:
-            stats = self._otf.get_member_stats()  # type: ignore[union-attr]
+            stats = self._otf.workouts.get_member_lifetime_stats_in_studio()  # type: ignore[union-attr]
             if hasattr(stats, "model_dump"):
                 return stats.model_dump()
             return dict(stats) if stats else {}
         except Exception as exc:
             logger.warning("Could not fetch member stats: %s", exc)
-            return {}
-
-    def get_performance_summary(self) -> dict[str, Any]:
-        """Return lifetime / recent performance summary."""
-        self._ensure_connected()
-        try:
-            summary = self._otf.get_performance_summary()  # type: ignore[union-attr]
-            if hasattr(summary, "model_dump"):
-                return summary.model_dump()
-            return dict(summary) if summary else {}
-        except Exception as exc:
-            logger.warning("Could not fetch performance summary: %s", exc)
             return {}

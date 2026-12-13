@@ -10,7 +10,7 @@ from orangejuicer.client import OTFClient, WorkoutRecord
 
 
 def _make_workout_mock(**kwargs):
-    """Return a MagicMock that mimics an otf-api workout object."""
+    """Return a mock that mimics an otf-api workout object."""
     defaults = {
         "workout_id": "abc-123",
         "class_date": date(2024, 3, 15),
@@ -73,6 +73,17 @@ class TestWorkoutRecord:
         assert record.active_time_seconds == 1234
         assert record.zone_time_minutes == {"green": 10.0}
 
+    def test_class_coach_and_max_hr_are_normalized(self):
+        record = WorkoutRecord.from_api(SimpleNamespace(
+            otf_class=SimpleNamespace(starts_at=datetime(2024, 3, 15, 9), coach="Coach Mike"),
+            studio=SimpleNamespace(name="Test Studio"),
+            heart_rate=SimpleNamespace(avg_hr=142, max_hr=170),
+        ))
+        assert (record.workout_date, record.coach, record.studio_name) == (
+            date(2024, 3, 15), "Coach Mike", "Test Studio",
+        )
+        assert (record.avg_heart_rate, record.max_heart_rate) == (142, 170)
+
     def test_naive_and_invalid_timestamps_are_not_assumed(self):
         record = WorkoutRecord.from_api(SimpleNamespace(
             start_time="2024-03-15T08:30:00", end_time="not a date"
@@ -127,10 +138,11 @@ class TestOTFClient:
         records = client.get_workouts(end_date=date(2024, 2, 28))
         assert len(records) == 1
         assert records[0].workout_date == date(2024, 1, 1)
+        client._otf.workouts.get_lifetime_workouts.assert_called_once_with()
 
     def test_get_member_stats_handles_error(self):
         mock_otf = MagicMock()
-        mock_otf.get_member_stats.side_effect = Exception("API error")
+        mock_otf.workouts.get_member_lifetime_stats_in_studio.side_effect = Exception("API error")
 
         auth = MagicMock()
         auth.get_client.return_value = mock_otf
